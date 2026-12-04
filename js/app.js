@@ -154,6 +154,58 @@ function guardarCotizacion(referencia, items, cliente = {}) {
     .then(({ error }) => error && console.warn("No se pudo guardar la cotización", error));
 }
 
+// Datos de quien cotiza: el nombre es obligatorio y el teléfono opcional.
+// Se recuerdan en el navegador para no pedirlos de nuevo.
+const CLAVE_CLIENTE = "isidora-cliente";
+
+function leerCliente() {
+  try {
+    const c = JSON.parse(localStorage.getItem(CLAVE_CLIENTE)) ?? {};
+    return { nombre: String(c.nombre ?? ""), telefono: String(c.telefono ?? "") };
+  } catch {
+    return { nombre: "", telefono: "" };
+  }
+}
+
+function recordarCliente({ nombre, telefono }) {
+  try {
+    localStorage.setItem(CLAVE_CLIENTE, JSON.stringify({ nombre, telefono }));
+  } catch {
+    // Sin almacenamiento: se vuelve a pedir la próxima vez
+  }
+}
+
+function camposCliente() {
+  const { nombre, telefono } = leerCliente();
+  return `
+    <div class="lista__form" data-cliente>
+      <div class="lista__fila">
+        <label>Tu nombre
+          <input data-cliente-nombre autocomplete="name" maxlength="100" required value="${esc(nombre)}">
+        </label>
+        <label>Teléfono
+          <input data-cliente-telefono type="tel" placeholder="Opcional" autocomplete="tel" maxlength="30" value="${esc(telefono)}">
+        </label>
+      </div>
+      <p class="lista__error" role="alert" data-cliente-error hidden></p>
+    </div>`;
+}
+
+// Devuelve los datos escritos; si falta el nombre, lo avisa y devuelve null
+function pedirCliente(contenedor) {
+  const campo = contenedor.querySelector("[data-cliente-nombre]");
+  const error = contenedor.querySelector("[data-cliente-error]");
+  const cliente = { nombre: campo.value.trim(), telefono: contenedor.querySelector("[data-cliente-telefono]").value.trim() };
+  error.hidden = Boolean(cliente.nombre);
+  if (!cliente.nombre) {
+    error.textContent = "Escribe tu nombre para cotizar.";
+    campo.focus();
+    return null;
+  }
+  recordarCliente(cliente);
+  return cliente;
+}
+
 function nombreUnidad(unidad, cantidad) {
   const plurales = { plancha: "planchas", caja: "cajas", unidad: "unidades" };
   return cantidad === 1 ? unidad : plurales[unidad] ?? unidad;
@@ -266,13 +318,13 @@ function detallesFicha(p) {
 // Producto abierto en la ficha, con la referencia de su cotización
 let fichaActual = null;
 
-function mensajesFicha(p, cantidad, referencia) {
+function mensajesFicha(p, cantidad, referencia, cliente) {
   const pedido = `${cantidad} ${nombreUnidad(p.unidad, cantidad)} de ${p.nombre}`;
   return {
-    whatsapp: linkWhatsapp(`Hola, me interesa: ${pedido}. ¿Me pueden cotizar? (Ref. ${referencia})`),
+    whatsapp: linkWhatsapp(`Hola, soy ${cliente.nombre}. Me interesa: ${pedido}. ¿Me pueden cotizar? (Ref. ${referencia})`),
     correo: linkCorreo(
       `Cotización ${referencia}: ${p.nombre}`,
-      `Hola,\n\nMe interesa cotizar: ${pedido}.\n\nMi nombre:\nMi teléfono:\nComuna:\n\nRef. ${referencia}\n`
+      `Hola,\n\nMe interesa cotizar: ${pedido}.\n\nMi nombre: ${cliente.nombre}\nMi teléfono: ${cliente.telefono}\nComuna:\n\nRef. ${referencia}\n`
     ),
   };
 }
@@ -282,7 +334,6 @@ function abrirFicha(id) {
   if (!p) return;
   const referencia = nuevaReferencia();
   fichaActual = { producto: p, referencia };
-  const enlaces = mensajesFicha(p, 1, referencia);
   const ficha = document.querySelector(".ficha");
   ficha.querySelector(".ficha__contenido").innerHTML = `
     ${galeriaFicha(p)}
@@ -301,8 +352,9 @@ function abrirFicha(id) {
           <button type="button" class="boton boton--borde" data-agregar-lista>Agregar a mi lista</button>
         </div>
         <button type="button" class="ficha__ver-lista" data-ver-lista hidden></button>
-        <a class="boton" href="${enlaces.whatsapp}" target="_blank" rel="noopener" data-cotizar="whatsapp">Cotizar por WhatsApp</a>
-        <a class="boton boton--borde" href="${enlaces.correo}" data-cotizar="correo">Cotizar por correo</a>
+        ${camposCliente()}
+        <a class="boton" href="#" target="_blank" rel="noopener" data-cotizar="whatsapp">Cotizar por WhatsApp</a>
+        <a class="boton boton--borde" href="#" data-cotizar="correo">Cotizar por correo</a>
       </div>
     </div>`;
   ficha.showModal();
@@ -326,8 +378,10 @@ function prepararFicha() {
     // Cotizar un producto: el mensaje lleva la cantidad elegida y la cotización se guarda en el panel
     const cotizar = e.target.closest("[data-cotizar]");
     if (cotizar) {
-      cotizar.href = mensajesFicha(producto, cantidadFicha(), referencia)[cotizar.dataset.cotizar];
-      guardarCotizacion(referencia, [{ id: producto.id, cantidad: cantidadFicha() }]);
+      const cliente = pedirCliente(ficha);
+      if (!cliente) return e.preventDefault();
+      cotizar.href = mensajesFicha(producto, cantidadFicha(), referencia, cliente)[cotizar.dataset.cotizar];
+      guardarCotizacion(referencia, [{ id: producto.id, cantidad: cantidadFicha() }], cliente);
     }
     if (e.target.closest("[data-agregar-lista]")) {
       agregarALista(producto.id, cantidadFicha());
@@ -366,7 +420,9 @@ function prepararCalculadora() {
   const botonCotizar = form.querySelector("[data-whatsapp-calculo]");
   const botonAgregar = form.querySelector("[data-agregar-calculo]");
   const calculables = PRODUCTOS.filter((p) => p.m2 && CATEGORIAS_CALCULADORA.includes(p.categoria));
-  let ultimoCalculo = null; // { producto, cantidad, referencia }
+  botonCotizar.insertAdjacentHTML("beforebegin", camposCliente());
+  const datosCliente = form.querySelector("[data-cliente]");
+  let ultimoCalculo = null; // { producto, cantidad, referencia, pedido }
 
   select.innerHTML = CATEGORIAS.map((c) => {
     const opciones = calculables.filter((p) => p.categoria === c.id);
@@ -390,6 +446,7 @@ function prepararCalculadora() {
     if (!p || !superficie) {
       resultado.textContent = "Ingresa las medidas o los m² para calcular.";
       botonCotizar.hidden = true;
+      datosCliente.hidden = true;
       botonAgregar.hidden = true;
       ultimoCalculo = null;
       return;
@@ -406,18 +463,21 @@ function prepararCalculadora() {
       <span>${cantidad} ${plural} × ${formatoM2.format(p.m2)} m² = cubren ${formatoM2.format(cantidad * p.m2)} m²</span>
       ${total}`;
 
-    const mensaje = `Hola, quiero cotizar ${cantidad} ${plural} de ${p.nombre} (rinden ${formatoM2.format(cantidad * p.m2)} m²) para ${formatoM2.format(superficie)} m². (Ref. ${ultimoCalculo.referencia})`;
-    botonCotizar.href = linkWhatsapp(mensaje);
+    ultimoCalculo.pedido = `Quiero cotizar ${cantidad} ${plural} de ${p.nombre} (rinden ${formatoM2.format(cantidad * p.m2)} m²) para ${formatoM2.format(superficie)} m². (Ref. ${ultimoCalculo.referencia})`;
     botonCotizar.target = "_blank";
     botonCotizar.rel = "noopener";
     botonCotizar.hidden = false;
+    datosCliente.hidden = false;
     botonAgregar.hidden = false;
     botonAgregar.textContent = "Agregar a mi lista";
   }
 
   // Cotizar desde la calculadora también queda guardado en el panel
-  botonCotizar.addEventListener("click", () => {
-    if (ultimoCalculo) guardarCotizacion(ultimoCalculo.referencia, [{ id: ultimoCalculo.producto.id, cantidad: ultimoCalculo.cantidad }]);
+  botonCotizar.addEventListener("click", (e) => {
+    const cliente = ultimoCalculo && pedirCliente(datosCliente);
+    if (!cliente) return e.preventDefault();
+    botonCotizar.href = linkWhatsapp(`Hola, soy ${cliente.nombre}. ${ultimoCalculo.pedido}`);
+    guardarCotizacion(ultimoCalculo.referencia, [{ id: ultimoCalculo.producto.id, cantidad: ultimoCalculo.cantidad }], cliente);
   });
   botonAgregar.addEventListener("click", () => {
     if (!ultimoCalculo) return;
@@ -427,6 +487,7 @@ function prepararCalculadora() {
 
   // Si escribe los m², se borran las medidas (y al revés) para que no se confunda qué se está calculando
   form.addEventListener("input", (e) => {
+    if (e.target.closest("[data-cliente]")) return; // escribir el nombre no cambia el cálculo
     if (e.target.name === "metros") form.largo.value = form.ancho.value = "";
     if (e.target.name === "largo" || e.target.name === "ancho") form.metros.value = "";
     calcular();
@@ -513,6 +574,10 @@ function abrirLista() {
   const dialogo = document.querySelector("[data-lista]");
   dialogo.querySelector("[data-lista-error]").hidden = true;
   dialogo.querySelector("[data-lista-ok]").hidden = true;
+  const form = dialogo.querySelector("[data-lista-form]");
+  const cliente = leerCliente();
+  form.nombre.value ||= cliente.nombre;
+  form.telefono.value ||= cliente.telefono;
   mostrarLista();
   dialogo.showModal();
 }
@@ -584,6 +649,7 @@ function prepararLista() {
       return;
     }
     error.hidden = true;
+    recordarCliente(cliente);
     // Si se vuelve a tocar sin cambiar nada, se usa la misma referencia y no se guarda dos veces
     const firma = JSON.stringify([lista, cliente]);
     if (envioLista.firma !== firma) envioLista = { firma, referencia: nuevaReferencia() };
